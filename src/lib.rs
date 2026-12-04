@@ -4,9 +4,18 @@ use std::{collections::HashMap, fs::read_to_string};
 
 use regex::Regex;
 use chrono::prelude::Local;
-use hayagriva::{Entry, Library, io::{from_yaml_str, from_biblatex_str}};
+use hayagriva::{Entry, Library, io::{from_biblatex_str, from_yaml_str}, types::Person};
 
 use crate::args::Configuration;
+
+fn capitalise(s: &str) -> String {
+	let lc = s.to_lowercase();
+	let mut c = lc.chars();
+    match c.next() {
+        None => String::new(),
+        Some(f) => f.to_uppercase().chain(c).collect(),
+    }
+}
 
 fn get_id(hg: &hayagriva::Entry) -> String {
     let title = hg.title().unwrap().to_string();
@@ -47,12 +56,32 @@ fn construct_string(citation: HashMap<String, &Entry>, config: Configuration) ->
 	)
 }
 
+fn get_entry(path: &str) -> Entry {
+	let hg = from_biblatex_str(&read_to_string(path).unwrap()).unwrap();
+    let mut entry = hg.nth(0).unwrap().clone();
+
+    let mut authors = Vec::new();
+    for author in entry.authors().unwrap() {
+    	let person = Person {
+     		name: capitalise(&author.name),
+       		given_name: author.given_name.clone().and_then(|s| Some(capitalise(&s))),
+         	prefix: author.prefix.clone(),
+          	suffix: author.suffix.clone(),
+           	comma_suffix: author.comma_suffix,
+            alias: author.alias.clone(),
+     	}; 
+    	authors.push(person);
+    }
+
+    entry.set_authors(authors);
+    entry
+}
+
 pub fn process(config: Configuration) -> String {
-	let hg = from_biblatex_str(&read_to_string(&config.bib_path).unwrap()).unwrap();
-    let entry = hg.nth(0).unwrap();
+	let entry = get_entry(&config.bib_path);
 	
-    let mut citation = HashMap::new();
-    let mut id = get_id(entry);
+	let mut citation = HashMap::new();
+    let mut id = get_id(&entry);
     
     config.hg_path.as_ref().inspect(|hg_path| {
 		    let existing_hg = from_yaml_str(&read_to_string(hg_path).unwrap()).unwrap();
@@ -68,13 +97,22 @@ pub fn process(config: Configuration) -> String {
 			}
     });
 	
-    citation.insert(id, entry);
+    citation.insert(id, &entry);
     construct_string(citation, config)
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*; 
+
+	#[test]
+	fn test_capitalise() {
+		assert_eq!(capitalise("hello"), "Hello".to_string());
+		assert_eq!(capitalise("w"), "W".to_string());
+		assert_eq!(capitalise(""), "".to_string());
+		assert_eq!(capitalise("HELLO"), "Hello".to_string());
+		assert_eq!(capitalise("H"), "H".to_string());
+	}
 
 	#[test]
 	fn old_month_format() {
@@ -94,10 +132,25 @@ mod tests {
 		assert_eq!(process(config).split("\n").collect::<Vec<&str>>()[1], "scanning_thermal_majumdar:")
 	}
 
-
 	#[test]
-	fn three_word_title() {
+	fn short_title() {
 		let config = Configuration { bib_path: "tests/bibtex/short-title.bib".to_string(), hg_path: None, topic: vec![], relevance: None };
 		assert_eq!(process(config).split("\n").collect::<Vec<&str>>()[1], "scanning_thermal_microscopy_majumdar:")
+	}
+
+	#[test]
+	fn all_caps_authors() {
+		let config = Configuration { bib_path: "tests/bibtex/all-caps-authors.bib".to_string(), hg_path: None, topic: vec![], relevance: None };
+
+		let entry = get_entry(&config.bib_path);
+
+		for author in entry.authors().unwrap() {
+			let forename = author.given_name.clone().unwrap();
+			let surname = author.name_without_particle();
+
+			assert_eq!(forename.chars().filter(|c| c.is_uppercase()).collect::<Vec<char>>().len(), 1);
+			assert_eq!(surname.chars().filter(|c| c.is_uppercase()).collect::<Vec<char>>().len(), 1);
+		}
+		
 	}
 }
